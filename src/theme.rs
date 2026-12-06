@@ -90,11 +90,32 @@ headerbar.notas-header {{
     box-shadow: none;
 }}
 
-.top-toolbar {{
+.toolbar-outer {{
     background-color: {toolbar_bg};
     color: {fg};
     border-bottom: 1px solid {border};
+}}
+
+.top-toolbar {{
+    background-color: transparent;
+    color: {fg};
     padding: 6px 10px;
+}}
+
+.toolbar-scroll-arrow {{
+    background-image: none;
+    background-color: {toolbar_bg};
+    color: {fg};
+    border: none;
+    border-radius: 0px;
+    padding: 4px 6px;
+    min-width: 24px;
+    box-shadow: none;
+}}
+
+.toolbar-scroll-arrow:hover {{
+    background-color: {surface_hover};
+    color: {accent};
 }}
 
 .top-toolbar separator {{
@@ -104,7 +125,8 @@ headerbar.notas-header {{
 }}
 
 .top-toolbar button,
-.top-toolbar togglebutton {{
+.top-toolbar togglebutton,
+.top-toolbar menubutton > button {{
     background-image: none;
     background-color: {surface};
     color: {fg};
@@ -117,9 +139,21 @@ headerbar.notas-header {{
 }}
 
 .top-toolbar button:hover,
-.top-toolbar togglebutton:hover {{
+.top-toolbar togglebutton:hover,
+.top-toolbar menubutton > button:hover {{
     background-color: {surface_hover};
     border-color: {accent};
+}}
+
+.top-toolbar .split-button > button.split-main {{
+    border-radius: 6px 0px 0px 6px;
+}}
+
+.top-toolbar .split-button > menubutton.split-arrow > button {{
+    border-radius: 0px 6px 6px 0px;
+    border-left: none;
+    padding: 4px 5px;
+    min-width: 20px;
 }}
 
 .top-toolbar togglebutton:checked {{
@@ -201,6 +235,27 @@ popover listview row:hover,
 popover listview row:selected {{
     background-color: {surface_hover};
     color: {fg};
+}}
+
+popover button.popover-list-btn {{
+    background-image: none;
+    background-color: transparent;
+    color: {fg};
+    border: none;
+    border-radius: 5px;
+    padding: 6px 10px;
+    box-shadow: none;
+}}
+
+popover button.popover-list-btn:hover {{
+    background-color: {surface_hover};
+    color: {fg};
+}}
+
+popover .popover-empty {{
+    color: {fg_muted};
+    padding: 6px 10px;
+    font-size: 12px;
 }}
 
 scrolledwindow.notas-scroll {{

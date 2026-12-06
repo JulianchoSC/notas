@@ -11,7 +11,8 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4::{
     Adjustment, AlertDialog, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider,
-    DropDown, EventControllerKey, FileDialog, FileFilter, Orientation, PropagationPhase, Revealer,
+    DropDown, EventControllerKey, EventControllerScroll, EventControllerScrollFlags, FileDialog,
+    FileFilter, Label, MenuButton, Orientation, PolicyType, Popover, PropagationPhase, Revealer,
     RevealerTransitionType, ScrolledWindow, Separator, SpinButton, StringList, TextBuffer,
     TextIter, TextTag, TextView, ToggleButton, WrapMode, STYLE_PROVIDER_PRIORITY_USER,
 };
@@ -81,6 +82,7 @@ fn build_ui(app: &Application) {
         .default_width(980)
         .default_height(680)
         .build();
+    window.set_size_request(260, 220);
     window.add_css_class("notas-window");
 
     let update_title = {
@@ -112,19 +114,71 @@ fn build_ui(app: &Application) {
     let toolbar = GtkBox::new(Orientation::Horizontal, 6);
     toolbar.add_css_class("top-toolbar");
 
-    // --- File buttons ---
+    // --- File split buttons ---
+    // Abrir + recientes
+    let open_split = GtkBox::new(Orientation::Horizontal, 0);
+    open_split.add_css_class("split-button");
+
     let open_btn = Button::with_label("Abrir");
+    open_btn.add_css_class("split-main");
     open_btn.set_tooltip_text(Some("Abrir nota (Ctrl+O)"));
 
+    let recent_list_box = GtkBox::new(Orientation::Vertical, 2);
+    recent_list_box.set_margin_top(4);
+    recent_list_box.set_margin_bottom(4);
+    recent_list_box.set_margin_start(4);
+    recent_list_box.set_margin_end(4);
+
+    let recent_popover = Popover::new();
+    recent_popover.set_child(Some(&recent_list_box));
+
+    let open_arrow_btn = MenuButton::builder()
+        .icon_name("pan-down-symbolic")
+        .popover(&recent_popover)
+        .tooltip_text("Archivos recientes")
+        .build();
+    open_arrow_btn.add_css_class("split-arrow");
+
+    open_split.append(&open_btn);
+    open_split.append(&open_arrow_btn);
+
+    // Guardar + Guardar como
+    let save_split = GtkBox::new(Orientation::Horizontal, 0);
+    save_split.add_css_class("split-button");
+
     let save_btn = Button::with_label("Guardar");
+    save_btn.add_css_class("split-main");
     save_btn.set_tooltip_text(Some("Guardar (Ctrl+S)"));
 
-    let save_as_btn = Button::with_label("Guardar como");
-    save_as_btn.set_tooltip_text(Some("Guardar como .md o .txt (Ctrl+Shift+S)"));
+    let save_menu_box = GtkBox::new(Orientation::Vertical, 2);
+    save_menu_box.set_margin_top(4);
+    save_menu_box.set_margin_bottom(4);
+    save_menu_box.set_margin_start(4);
+    save_menu_box.set_margin_end(4);
 
-    toolbar.append(&open_btn);
-    toolbar.append(&save_btn);
-    toolbar.append(&save_as_btn);
+    let save_as_label = Label::new(Some("Guardar como…"));
+    save_as_label.set_xalign(0.0);
+    let save_as_menu_btn = Button::new();
+    save_as_menu_btn.set_child(Some(&save_as_label));
+    save_as_menu_btn.add_css_class("popover-list-btn");
+    save_as_menu_btn.set_tooltip_text(Some("Guardar como .md o .txt (Ctrl+Shift+S)"));
+    save_menu_box.append(&save_as_menu_btn);
+
+    let save_popover = Popover::new();
+    save_popover.set_child(Some(&save_menu_box));
+
+    let save_arrow_btn = MenuButton::builder()
+        .icon_name("pan-down-symbolic")
+        .popover(&save_popover)
+        .tooltip_text("Más opciones de guardado")
+        .build();
+    save_arrow_btn.add_css_class("split-arrow");
+
+    save_split.append(&save_btn);
+    save_split.append(&save_arrow_btn);
+
+    toolbar.append(&open_split);
+    toolbar.append(&save_split);
     toolbar.append(&Separator::new(Orientation::Vertical));
 
     // --- Formatting buttons ---
@@ -214,7 +268,96 @@ fn build_ui(app: &Application) {
 
     toolbar.append(&theme_dropdown);
 
-    revealer.set_child(Some(&toolbar));
+    // Scrollable wrapper with overflow arrows for narrow windows
+    let toolbar_outer = GtkBox::new(Orientation::Horizontal, 0);
+    toolbar_outer.add_css_class("toolbar-outer");
+
+    let left_arrow_btn = Button::from_icon_name("pan-start-symbolic");
+    left_arrow_btn.add_css_class("toolbar-scroll-arrow");
+    left_arrow_btn.set_tooltip_text(Some("Desplazar barra a la izquierda"));
+    left_arrow_btn.set_visible(false);
+
+    let right_arrow_btn = Button::from_icon_name("pan-end-symbolic");
+    right_arrow_btn.add_css_class("toolbar-scroll-arrow");
+    right_arrow_btn.set_tooltip_text(Some("Desplazar barra a la derecha"));
+    right_arrow_btn.set_visible(false);
+
+    let toolbar_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::External)
+        .vscrollbar_policy(PolicyType::Never)
+        .propagate_natural_width(false)
+        .propagate_natural_height(true)
+        .hexpand(true)
+        .child(&toolbar)
+        .build();
+
+    let hadj = toolbar_scroll.hadjustment();
+    let update_overflow_arrows = {
+        let hadj = hadj.clone();
+        let left_arrow_btn = left_arrow_btn.clone();
+        let right_arrow_btn = right_arrow_btn.clone();
+        Rc::new(move || {
+            let val = hadj.value();
+            let page = hadj.page_size();
+            let upper = hadj.upper();
+            left_arrow_btn.set_visible(val > 0.5);
+            right_arrow_btn.set_visible(upper - (val + page) > 0.5);
+        })
+    };
+
+    {
+        let update = update_overflow_arrows.clone();
+        hadj.connect_value_notify(move |_| update());
+    }
+    {
+        let update = update_overflow_arrows.clone();
+        hadj.connect_upper_notify(move |_| update());
+    }
+    {
+        let update = update_overflow_arrows.clone();
+        hadj.connect_page_size_notify(move |_| update());
+    }
+    {
+        let hadj = hadj.clone();
+        left_arrow_btn.connect_clicked(move |_| {
+            let target = (hadj.value() - 140.0).max(0.0);
+            hadj.set_value(target);
+        });
+    }
+    {
+        let hadj = hadj.clone();
+        right_arrow_btn.connect_clicked(move |_| {
+            let max_val = (hadj.upper() - hadj.page_size()).max(0.0);
+            let target = (hadj.value() + 140.0).min(max_val);
+            hadj.set_value(target);
+        });
+    }
+
+    // Mouse wheel scrolls the top toolbar horizontally when hovering over it
+    let toolbar_scroll_ctrl = EventControllerScroll::new(EventControllerScrollFlags::BOTH_AXES);
+    {
+        let hadj = hadj.clone();
+        toolbar_scroll_ctrl.connect_scroll(move |ctrl, dx, dy| {
+            if ctrl.current_event_state().contains(ModifierType::CONTROL_MASK) {
+                return Propagation::Proceed;
+            }
+            let max_val = (hadj.upper() - hadj.page_size()).max(0.0);
+            if max_val <= 0.5 {
+                return Propagation::Proceed;
+            }
+            let delta = if dx.abs() > dy.abs() { dx } else { dy };
+            let target = (hadj.value() + delta * 48.0).clamp(0.0, max_val);
+            hadj.set_value(target);
+            Propagation::Stop
+        });
+    }
+    toolbar_outer.add_controller(toolbar_scroll_ctrl);
+
+    toolbar_outer.append(&left_arrow_btn);
+    toolbar_outer.append(&toolbar_scroll);
+    toolbar_outer.append(&right_arrow_btn);
+
+    revealer.set_child(Some(&toolbar_outer));
     root_box.append(&revealer);
 
     // --- Text Editor ---
@@ -426,6 +569,7 @@ fn build_ui(app: &Application) {
             if fs::write(&path, content).is_ok() {
                 {
                     let mut st = state.borrow_mut();
+                    st.config.add_recent_file(&path);
                     st.current_file = Some(path);
                     st.modified = false;
                 }
@@ -596,7 +740,83 @@ fn build_ui(app: &Application) {
     }
     {
         let do_save_as = do_save_as.clone();
-        save_as_btn.connect_clicked(move |_| do_save_as(false));
+        let save_popover = save_popover.clone();
+        save_as_menu_btn.connect_clicked(move |_| {
+            save_popover.popdown();
+            do_save_as(false);
+        });
+    }
+    // Populate recent files list whenever the popover opens
+    {
+        let recent_list_box = recent_list_box.clone();
+        let recent_popover_clone = recent_popover.clone();
+        let state = state.clone();
+        let buffer = buffer.clone();
+        let bold_tag = bold_tag.clone();
+        let italic_tag = italic_tag.clone();
+        let update_title = update_title.clone();
+
+        recent_popover.connect_show(move |_| {
+            while let Some(child) = recent_list_box.first_child() {
+                recent_list_box.remove(&child);
+            }
+
+            let recents: Vec<PathBuf> = state
+                .borrow()
+                .config
+                .recent_files
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+                .collect();
+
+            if recents.is_empty() {
+                let empty_label = Label::new(Some("Sin archivos recientes"));
+                empty_label.add_css_class("popover-empty");
+                recent_list_box.append(&empty_label);
+                return;
+            }
+
+            for path in recents {
+                let display_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Nota")
+                    .to_string();
+                let full_path_str = path.to_string_lossy().to_string();
+
+                let label = Label::new(Some(&display_name));
+                label.set_xalign(0.0);
+                label.set_ellipsize(pango::EllipsizeMode::Middle);
+                label.set_max_width_chars(32);
+
+                let item_btn = Button::new();
+                item_btn.set_child(Some(&label));
+                item_btn.add_css_class("popover-list-btn");
+                item_btn.set_tooltip_text(Some(&full_path_str));
+
+                let pop = recent_popover_clone.clone();
+                let buffer = buffer.clone();
+                let bold_tag = bold_tag.clone();
+                let italic_tag = italic_tag.clone();
+                let state = state.clone();
+                let update_title = update_title.clone();
+
+                item_btn.connect_clicked(move |_| {
+                    pop.popdown();
+                    load_file_into_editor(
+                        &path,
+                        &buffer,
+                        &bold_tag,
+                        &italic_tag,
+                        &state,
+                        update_title.as_ref(),
+                    );
+                });
+
+                recent_list_box.append(&item_btn);
+            }
+        });
     }
     {
         let toggle_format = toggle_format.clone();
@@ -737,6 +957,27 @@ fn build_ui(app: &Application) {
     }
     window.add_controller(key_controller);
 
+    // Zoom with Ctrl + Scroll anywhere in the window
+    let zoom_scroll_ctrl = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    zoom_scroll_ctrl.set_propagation_phase(PropagationPhase::Capture);
+    {
+        let state = state.clone();
+        let set_zoom = set_zoom.clone();
+        zoom_scroll_ctrl.connect_scroll(move |ctrl, _dx, dy| {
+            if !ctrl.current_event_state().contains(ModifierType::CONTROL_MASK) {
+                return Propagation::Proceed;
+            }
+            let cur = state.borrow().config.zoom_percent;
+            if dy < 0.0 {
+                set_zoom(cur.saturating_add(10));
+            } else if dy > 0.0 {
+                set_zoom(cur.saturating_sub(10));
+            }
+            Propagation::Stop
+        });
+    }
+    window.add_controller(zoom_scroll_ctrl);
+
     // Prevent closing with unsaved changes; always persist config on close
     {
         let state = state.clone();
@@ -824,6 +1065,7 @@ fn load_file_into_editor(
         {
             let mut st = state.borrow_mut();
             st.loading_file = false;
+            st.config.add_recent_file(path);
             st.current_file = Some(path.to_path_buf());
             st.modified = false;
             st.active_bold = false;

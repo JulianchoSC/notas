@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+const MAX_RECENT_FILES: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +63,7 @@ pub struct AppConfig {
     pub font_family: String,
     pub font_size: u32,
     pub zoom_percent: u32,
+    pub recent_files: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -70,6 +73,7 @@ impl Default for AppConfig {
             font_family: "Sans".to_string(),
             font_size: 14,
             zoom_percent: 100,
+            recent_files: Vec::new(),
         }
     }
 }
@@ -90,6 +94,14 @@ impl AppConfig {
             }
         }
         Self::default()
+    }
+
+    pub fn add_recent_file(&mut self, path: &Path) {
+        let path_str = path.to_string_lossy().to_string();
+        self.recent_files.retain(|p| p != &path_str);
+        self.recent_files.insert(0, path_str);
+        self.recent_files.truncate(MAX_RECENT_FILES);
+        self.save();
     }
 
     pub fn save(&self) {
