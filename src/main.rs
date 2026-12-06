@@ -1,0 +1,834 @@
+mod config;
+mod markdown;
+mod theme;
+
+use config::{AppConfig, Theme};
+use gtk4::gdk::{Display, Key, ModifierType};
+use gtk4::gio;
+use gtk4::glib::translate::IntoGlib;
+use gtk4::glib::{self, Propagation};
+use gtk4::pango;
+use gtk4::prelude::*;
+use gtk4::{
+    Adjustment, AlertDialog, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider,
+    DropDown, EventControllerKey, FileDialog, FileFilter, Orientation, PropagationPhase, Revealer,
+    RevealerTransitionType, ScrolledWindow, Separator, SpinButton, StringList, TextBuffer,
+    TextIter, TextTag, TextView, ToggleButton, WrapMode, STYLE_PROVIDER_PRIORITY_USER,
+};
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+const APP_ID: &str = "com.notas.app";
+
+struct AppState {
+    config: AppConfig,
+    current_file: Option<PathBuf>,
+    modified: bool,
+    active_bold: bool,
+    active_italic: bool,
+    loading_file: bool,
+    force_close: bool,
+}
+
+fn main() -> glib::ExitCode {
+    let app = Application::builder().application_id(APP_ID).build();
+    app.connect_activate(build_ui);
+    app.run()
+}
+
+fn build_ui(app: &Application) {
+    let initial_config = AppConfig::load();
+
+    let state = Rc::new(RefCell::new(AppState {
+        config: initial_config.clone(),
+        current_file: None,
+        modified: false,
+        active_bold: false,
+        active_italic: false,
+        loading_file: false,
+        force_close: false,
+    }));
+
+    let syncing_ui = Rc::new(Cell::new(false));
+
+    // CSS provider for theme + typography
+    let css_provider = CssProvider::new();
+    css_provider.load_from_data(&theme::build_css(&initial_config));
+    if let Some(display) = Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &css_provider,
+            STYLE_PROVIDER_PRIORITY_USER,
+        );
+    }
+
+    let apply_style = {
+        let css_provider = css_provider.clone();
+        let state = state.clone();
+        Rc::new(move || {
+            let st = state.borrow();
+            css_provider.load_from_data(&theme::build_css(&st.config));
+            st.config.save();
+        })
+    };
+
+    // Main window
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("Notas — Sin título")
+        .default_width(980)
+        .default_height(680)
+        .build();
+    window.add_css_class("notas-window");
+
+    let update_title = {
+        let window = window.clone();
+        let state = state.clone();
+        Rc::new(move || {
+            let st = state.borrow();
+            let name = st
+                .current_file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("Sin título");
+            let marker = if st.modified { " *" } else { "" };
+            window.set_title(Some(&format!("Notas — {name}{marker}")));
+        })
+    };
+
+    // Root container
+    let root_box = GtkBox::new(Orientation::Vertical, 0);
+
+    // Top toolbar wrapped in a Revealer for smooth slide animation (Ctrl + Tab)
+    let revealer = Revealer::builder()
+        .transition_type(RevealerTransitionType::SlideDown)
+        .transition_duration(260)
+        .reveal_child(true)
+        .build();
+
+    let toolbar = GtkBox::new(Orientation::Horizontal, 6);
+    toolbar.add_css_class("top-toolbar");
+
+    // --- File buttons ---
+    let open_btn = Button::with_label("Abrir");
+    open_btn.set_tooltip_text(Some("Abrir nota (Ctrl+O)"));
+
+    let save_btn = Button::with_label("Guardar");
+    save_btn.set_tooltip_text(Some("Guardar (Ctrl+S)"));
+
+    let save_as_btn = Button::with_label("Guardar como");
+    save_as_btn.set_tooltip_text(Some("Guardar como .md o .txt (Ctrl+Shift+S)"));
+
+    toolbar.append(&open_btn);
+    toolbar.append(&save_btn);
+    toolbar.append(&save_as_btn);
+    toolbar.append(&Separator::new(Orientation::Vertical));
+
+    // --- Formatting buttons ---
+    let bold_btn = ToggleButton::with_label("B");
+    bold_btn.add_css_class("format-bold");
+    bold_btn.set_tooltip_text(Some("Negrita (Ctrl+B)"));
+
+    let italic_btn = ToggleButton::with_label("I");
+    italic_btn.add_css_class("format-italic");
+    italic_btn.set_tooltip_text(Some("Cursiva (Ctrl+I)"));
+
+    toolbar.append(&bold_btn);
+    toolbar.append(&italic_btn);
+    toolbar.append(&Separator::new(Orientation::Vertical));
+
+    // --- Font family dropdown ---
+    let mut font_names: Vec<String> = window
+        .pango_context()
+        .list_families()
+        .into_iter()
+        .map(|f| f.name().to_string())
+        .collect();
+    font_names.sort_unstable_by_key(|a| a.to_lowercase());
+    font_names.dedup();
+    if font_names.is_empty() {
+        font_names.push("Sans".to_string());
+    }
+    if !font_names.iter().any(|f| f == &initial_config.font_family) {
+        font_names.insert(0, initial_config.font_family.clone());
+    }
+
+    let font_str_refs: Vec<&str> = font_names.iter().map(|s| s.as_str()).collect();
+    let font_model = StringList::new(&font_str_refs);
+    let font_dropdown = DropDown::new(Some(font_model), gtk4::Expression::NONE);
+    font_dropdown.set_enable_search(true);
+    font_dropdown.set_tooltip_text(Some("Tipo de fuente"));
+    if let Some(pos) = font_names
+        .iter()
+        .position(|f| f == &initial_config.font_family)
+    {
+        font_dropdown.set_selected(pos as u32);
+    }
+
+    // --- Font size SpinButton ---
+    let size_adj = Adjustment::new(
+        initial_config.font_size as f64,
+        8.0,
+        72.0,
+        1.0,
+        4.0,
+        0.0,
+    );
+    let size_spin = SpinButton::new(Some(&size_adj), 1.0, 0);
+    size_spin.set_tooltip_text(Some("Tamaño de letra (pt)"));
+    size_spin.set_width_chars(3);
+
+    toolbar.append(&font_dropdown);
+    toolbar.append(&size_spin);
+    toolbar.append(&Separator::new(Orientation::Vertical));
+
+    // --- Zoom controls ---
+    let zoom_out_btn = Button::with_label("−");
+    zoom_out_btn.set_tooltip_text(Some("Alejar (Ctrl+-)"));
+
+    let zoom_reset_btn = Button::with_label(&format!("{}%", initial_config.zoom_percent));
+    zoom_reset_btn.add_css_class("zoom-label");
+    zoom_reset_btn.set_tooltip_text(Some("Restablecer zoom al 100% (Ctrl+0)"));
+
+    let zoom_in_btn = Button::with_label("+");
+    zoom_in_btn.set_tooltip_text(Some("Acercar (Ctrl++)"));
+
+    toolbar.append(&zoom_out_btn);
+    toolbar.append(&zoom_reset_btn);
+    toolbar.append(&zoom_in_btn);
+
+    // Spacer to push Theme selector to the right
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    toolbar.append(&spacer);
+
+    // --- Theme dropdown ---
+    let theme_labels: Vec<&str> = Theme::ALL.iter().map(|t| t.label()).collect();
+    let theme_model = StringList::new(&theme_labels);
+    let theme_dropdown = DropDown::new(Some(theme_model), gtk4::Expression::NONE);
+    theme_dropdown.set_selected(initial_config.theme.to_index());
+    theme_dropdown.set_tooltip_text(Some("Tema (Ctrl+Tab para ocultar barra)"));
+
+    toolbar.append(&theme_dropdown);
+
+    revealer.set_child(Some(&toolbar));
+    root_box.append(&revealer);
+
+    // --- Text Editor ---
+    let buffer = TextBuffer::new(None);
+    let bold_tag = TextTag::builder()
+        .name("bold")
+        .weight(pango::Weight::Bold.into_glib())
+        .build();
+    let italic_tag = TextTag::builder()
+        .name("italic")
+        .style(pango::Style::Italic)
+        .build();
+
+    let tag_table = buffer.tag_table();
+    tag_table.add(&bold_tag);
+    tag_table.add(&italic_tag);
+
+    let text_view = TextView::builder()
+        .buffer(&buffer)
+        .wrap_mode(WrapMode::WordChar)
+        .left_margin(36)
+        .right_margin(36)
+        .top_margin(24)
+        .bottom_margin(24)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    text_view.add_css_class("notas-editor");
+
+    let scrolled = ScrolledWindow::builder()
+        .child(&text_view)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    scrolled.add_css_class("notas-scroll");
+
+    root_box.append(&scrolled);
+    window.set_child(Some(&root_box));
+
+    // --- Formatting helpers ---
+    let toggle_format = {
+        let buffer = buffer.clone();
+        let state = state.clone();
+        let bold_tag = bold_tag.clone();
+        let italic_tag = italic_tag.clone();
+        let bold_btn = bold_btn.clone();
+        let italic_btn = italic_btn.clone();
+        let syncing_ui = syncing_ui.clone();
+        let update_title = update_title.clone();
+
+        Rc::new(move |is_bold: bool| {
+            let tag = if is_bold { &bold_tag } else { &italic_tag };
+
+            if let Some((start, end)) = buffer.selection_bounds() {
+                let all_tagged = range_fully_has_tag(&start, &end, tag);
+                if all_tagged {
+                    buffer.remove_tag(tag, &start, &end);
+                } else {
+                    buffer.apply_tag(tag, &start, &end);
+                }
+                {
+                    let mut st = state.borrow_mut();
+                    if is_bold {
+                        st.active_bold = !all_tagged;
+                    } else {
+                        st.active_italic = !all_tagged;
+                    }
+                    st.modified = true;
+                }
+                syncing_ui.set(true);
+                if is_bold {
+                    bold_btn.set_active(!all_tagged);
+                } else {
+                    italic_btn.set_active(!all_tagged);
+                }
+                syncing_ui.set(false);
+                update_title();
+            } else {
+                let new_val = {
+                    let mut st = state.borrow_mut();
+                    if is_bold {
+                        st.active_bold = !st.active_bold;
+                        st.active_bold
+                    } else {
+                        st.active_italic = !st.active_italic;
+                        st.active_italic
+                    }
+                };
+                syncing_ui.set(true);
+                if is_bold {
+                    bold_btn.set_active(new_val);
+                } else {
+                    italic_btn.set_active(new_val);
+                }
+                syncing_ui.set(false);
+            }
+        })
+    };
+
+    // Apply active bold/italic tags to newly inserted text (after default handler)
+    {
+        let state = state.clone();
+        let bold_tag = bold_tag.clone();
+        let italic_tag = italic_tag.clone();
+        buffer.connect_local("insert-text", true, move |values| {
+            let st = state.borrow();
+            if st.loading_file {
+                return None;
+            }
+            let active_bold = st.active_bold;
+            let active_italic = st.active_italic;
+            drop(st);
+
+            let buf = values[0].get::<TextBuffer>().ok()?;
+            let iter = values[1].get::<TextIter>().ok()?;
+            let text = values[2].get::<String>().ok()?;
+            let char_count = text.chars().count() as i32;
+            if char_count > 0 {
+                let mut start = iter;
+                start.backward_chars(char_count);
+                if active_bold {
+                    buf.apply_tag(&bold_tag, &start, &iter);
+                } else {
+                    buf.remove_tag(&bold_tag, &start, &iter);
+                }
+                if active_italic {
+                    buf.apply_tag(&italic_tag, &start, &iter);
+                } else {
+                    buf.remove_tag(&italic_tag, &start, &iter);
+                }
+            }
+            None
+        });
+    }
+
+    // Track buffer modifications
+    {
+        let state = state.clone();
+        let update_title = update_title.clone();
+        buffer.connect_changed(move |_| {
+            let mut st = state.borrow_mut();
+            if !st.loading_file && !st.modified {
+                st.modified = true;
+                drop(st);
+                update_title();
+            }
+        });
+    }
+
+    // Sync B / I toggle state when cursor moves
+    {
+        let state = state.clone();
+        let bold_tag = bold_tag.clone();
+        let italic_tag = italic_tag.clone();
+        let bold_btn = bold_btn.clone();
+        let italic_btn = italic_btn.clone();
+        let syncing_ui = syncing_ui.clone();
+
+        buffer.connect_mark_set(move |buf, iter, mark| {
+            if mark.name().as_deref() != Some("insert") {
+                return;
+            }
+            if state.borrow().loading_file {
+                return;
+            }
+
+            // Inspect character right before the cursor (or at cursor if at start)
+            let mut probe = *iter;
+            if probe.offset() > 0 && !buf.has_selection() {
+                probe.backward_char();
+            }
+            let is_bold = probe.has_tag(&bold_tag);
+            let is_italic = probe.has_tag(&italic_tag);
+
+            {
+                let mut st = state.borrow_mut();
+                st.active_bold = is_bold;
+                st.active_italic = is_italic;
+            }
+
+            syncing_ui.set(true);
+            bold_btn.set_active(is_bold);
+            italic_btn.set_active(is_italic);
+            syncing_ui.set(false);
+        });
+    }
+
+    // --- File operations ---
+    let write_to_path = {
+        let buffer = buffer.clone();
+        let bold_tag = bold_tag.clone();
+        let italic_tag = italic_tag.clone();
+        let state = state.clone();
+        let update_title = update_title.clone();
+
+        Rc::new(move |path: PathBuf| -> bool {
+            let is_md = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("md"))
+                .unwrap_or(false);
+
+            let content = if is_md {
+                markdown::buffer_to_markdown(&buffer, &bold_tag, &italic_tag)
+            } else {
+                markdown::buffer_to_plain_text(&buffer)
+            };
+
+            if fs::write(&path, content).is_ok() {
+                {
+                    let mut st = state.borrow_mut();
+                    st.current_file = Some(path);
+                    st.modified = false;
+                }
+                update_title();
+                true
+            } else {
+                false
+            }
+        })
+    };
+
+    let do_save_as = {
+        let window = window.clone();
+        let state = state.clone();
+        let write_to_path = write_to_path.clone();
+
+        Rc::new(move |close_after: bool| {
+            let filters = gio::ListStore::new::<FileFilter>();
+
+            let md_filter = FileFilter::new();
+            md_filter.set_name(Some("Markdown (*.md)"));
+            md_filter.add_pattern("*.md");
+            filters.append(&md_filter);
+
+            let txt_filter = FileFilter::new();
+            txt_filter.set_name(Some("Texto plano (*.txt)"));
+            txt_filter.add_pattern("*.txt");
+            filters.append(&txt_filter);
+
+            let initial_name = state
+                .borrow()
+                .current_file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "nota.md".to_string());
+
+            let dialog = FileDialog::builder()
+                .title("Guardar como")
+                .initial_name(&initial_name)
+                .filters(&filters)
+                .default_filter(&md_filter)
+                .build();
+
+            let write_to_path = write_to_path.clone();
+            let window_for_close = window.clone();
+            let state_for_close = state.clone();
+            dialog.save(Some(&window), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(mut path) = file.path() {
+                        if path.extension().is_none() {
+                            path.set_extension("md");
+                        }
+                        if write_to_path(path) && close_after {
+                            let mut st = state_for_close.borrow_mut();
+                            st.config.save();
+                            st.force_close = true;
+                            drop(st);
+                            window_for_close.destroy();
+                        }
+                    }
+                }
+            });
+        })
+    };
+
+    let do_save = {
+        let window = window.clone();
+        let state = state.clone();
+        let write_to_path = write_to_path.clone();
+        let do_save_as = do_save_as.clone();
+
+        Rc::new(move |close_after: bool| {
+            let existing = state.borrow().current_file.clone();
+            if let Some(path) = existing {
+                if write_to_path(path) && close_after {
+                    let mut st = state.borrow_mut();
+                    st.config.save();
+                    st.force_close = true;
+                    drop(st);
+                    window.destroy();
+                }
+            } else {
+                do_save_as(close_after);
+            }
+        })
+    };
+
+    let do_open = {
+        let window = window.clone();
+        let buffer = buffer.clone();
+        let bold_tag = bold_tag.clone();
+        let italic_tag = italic_tag.clone();
+        let state = state.clone();
+        let update_title = update_title.clone();
+
+        Rc::new(move || {
+            let filters = gio::ListStore::new::<FileFilter>();
+
+            let both_filter = FileFilter::new();
+            both_filter.set_name(Some("Notas (*.md, *.txt)"));
+            both_filter.add_pattern("*.md");
+            both_filter.add_pattern("*.txt");
+            filters.append(&both_filter);
+
+            let md_filter = FileFilter::new();
+            md_filter.set_name(Some("Markdown (*.md)"));
+            md_filter.add_pattern("*.md");
+            filters.append(&md_filter);
+
+            let txt_filter = FileFilter::new();
+            txt_filter.set_name(Some("Texto plano (*.txt)"));
+            txt_filter.add_pattern("*.txt");
+            filters.append(&txt_filter);
+
+            let dialog = FileDialog::builder()
+                .title("Abrir nota")
+                .filters(&filters)
+                .default_filter(&both_filter)
+                .build();
+
+            let buffer = buffer.clone();
+            let bold_tag = bold_tag.clone();
+            let italic_tag = italic_tag.clone();
+            let state = state.clone();
+            let update_title = update_title.clone();
+
+            dialog.open(Some(&window), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        load_file_into_editor(
+                            &path,
+                            &buffer,
+                            &bold_tag,
+                            &italic_tag,
+                            &state,
+                            update_title.as_ref(),
+                        );
+                    }
+                }
+            });
+        })
+    };
+
+    // --- Zoom helper ---
+    let set_zoom = {
+        let state = state.clone();
+        let zoom_reset_btn = zoom_reset_btn.clone();
+        let apply_style = apply_style.clone();
+
+        Rc::new(move |new_zoom: u32| {
+            let clamped = new_zoom.clamp(50, 300);
+            state.borrow_mut().config.zoom_percent = clamped;
+            zoom_reset_btn.set_label(&format!("{clamped}%"));
+            apply_style();
+        })
+    };
+
+    // --- Connect toolbar controls ---
+    {
+        let do_open = do_open.clone();
+        open_btn.connect_clicked(move |_| do_open());
+    }
+    {
+        let do_save = do_save.clone();
+        save_btn.connect_clicked(move |_| do_save(false));
+    }
+    {
+        let do_save_as = do_save_as.clone();
+        save_as_btn.connect_clicked(move |_| do_save_as(false));
+    }
+    {
+        let toggle_format = toggle_format.clone();
+        let syncing_ui = syncing_ui.clone();
+        let text_view = text_view.clone();
+        bold_btn.connect_toggled(move |_| {
+            if !syncing_ui.get() {
+                toggle_format(true);
+                text_view.grab_focus();
+            }
+        });
+    }
+    {
+        let toggle_format = toggle_format.clone();
+        let syncing_ui = syncing_ui.clone();
+        let text_view = text_view.clone();
+        italic_btn.connect_toggled(move |_| {
+            if !syncing_ui.get() {
+                toggle_format(false);
+                text_view.grab_focus();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let apply_style = apply_style.clone();
+        let font_names = Rc::new(font_names);
+        font_dropdown.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(family) = font_names.get(idx) {
+                state.borrow_mut().config.font_family = family.clone();
+                apply_style();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let apply_style = apply_style.clone();
+        size_spin.connect_value_changed(move |spin| {
+            state.borrow_mut().config.font_size = spin.value_as_int().clamp(8, 72) as u32;
+            apply_style();
+        });
+    }
+    {
+        let state = state.clone();
+        let set_zoom = set_zoom.clone();
+        zoom_out_btn.connect_clicked(move |_| {
+            let cur = state.borrow().config.zoom_percent;
+            set_zoom(cur.saturating_sub(10));
+        });
+    }
+    {
+        let set_zoom = set_zoom.clone();
+        zoom_reset_btn.connect_clicked(move |_| {
+            set_zoom(100);
+        });
+    }
+    {
+        let state = state.clone();
+        let set_zoom = set_zoom.clone();
+        zoom_in_btn.connect_clicked(move |_| {
+            let cur = state.borrow().config.zoom_percent;
+            set_zoom(cur.saturating_add(10));
+        });
+    }
+    {
+        let state = state.clone();
+        let apply_style = apply_style.clone();
+        theme_dropdown.connect_selected_notify(move |dd| {
+            let selected = Theme::from_index(dd.selected());
+            state.borrow_mut().config.theme = selected;
+            apply_style();
+        });
+    }
+
+    // --- Global keyboard shortcuts (Capture phase so Ctrl+Tab always works) ---
+    let key_controller = EventControllerKey::new();
+    key_controller.set_propagation_phase(PropagationPhase::Capture);
+    {
+        let revealer = revealer.clone();
+        let do_save = do_save.clone();
+        let do_save_as = do_save_as.clone();
+        let do_open = do_open.clone();
+        let toggle_format = toggle_format.clone();
+        let state = state.clone();
+        let set_zoom = set_zoom.clone();
+
+        key_controller.connect_key_pressed(move |_, key, _keycode, modifiers| {
+            let ctrl = modifiers.contains(ModifierType::CONTROL_MASK);
+            let shift = modifiers.contains(ModifierType::SHIFT_MASK);
+
+            if !ctrl {
+                return Propagation::Proceed;
+            }
+
+            match key {
+                Key::Tab | Key::ISO_Left_Tab => {
+                    revealer.set_reveal_child(!revealer.reveals_child());
+                    Propagation::Stop
+                }
+                Key::s | Key::S => {
+                    if shift {
+                        do_save_as(false);
+                    } else {
+                        do_save(false);
+                    }
+                    Propagation::Stop
+                }
+                Key::o | Key::O => {
+                    do_open();
+                    Propagation::Stop
+                }
+                Key::b | Key::B => {
+                    toggle_format(true);
+                    Propagation::Stop
+                }
+                Key::i | Key::I => {
+                    toggle_format(false);
+                    Propagation::Stop
+                }
+                Key::plus | Key::equal | Key::KP_Add => {
+                    let cur = state.borrow().config.zoom_percent;
+                    set_zoom(cur.saturating_add(10));
+                    Propagation::Stop
+                }
+                Key::minus | Key::KP_Subtract => {
+                    let cur = state.borrow().config.zoom_percent;
+                    set_zoom(cur.saturating_sub(10));
+                    Propagation::Stop
+                }
+                Key::_0 | Key::KP_0 => {
+                    set_zoom(100);
+                    Propagation::Stop
+                }
+                _ => Propagation::Proceed,
+            }
+        });
+    }
+    window.add_controller(key_controller);
+
+    // Prevent closing with unsaved changes; always persist config on close
+    {
+        let state = state.clone();
+        let do_save = do_save.clone();
+        window.connect_close_request(move |win| {
+            let (modified, force_close) = {
+                let st = state.borrow();
+                st.config.save();
+                (st.modified, st.force_close)
+            };
+
+            if !modified || force_close {
+                return Propagation::Proceed;
+            }
+
+            let dialog = AlertDialog::builder()
+                .modal(true)
+                .message("Hay cambios sin guardar")
+                .detail("Debes guardar tus cambios antes de cerrar la nota.")
+                .buttons(["Cancelar", "Salir sin guardar", "Guardar y salir"])
+                .cancel_button(0)
+                .default_button(2)
+                .build();
+
+            let win_clone = win.clone();
+            let state_clone = state.clone();
+            let do_save_clone = do_save.clone();
+            dialog.choose(Some(win), gio::Cancellable::NONE, move |res| match res {
+                Ok(2) => {
+                    do_save_clone(true);
+                }
+                Ok(1) => {
+                    state_clone.borrow_mut().force_close = true;
+                    win_clone.destroy();
+                }
+                _ => {}
+            });
+
+            Propagation::Stop
+        });
+    }
+
+    // Focus the editor on startup
+    window.present();
+    text_view.grab_focus();
+}
+
+fn range_fully_has_tag(start: &TextIter, end: &TextIter, tag: &TextTag) -> bool {
+    let mut iter = *start;
+    if iter == *end {
+        return false;
+    }
+    while iter < *end {
+        if !iter.has_tag(tag) {
+            return false;
+        }
+        if !iter.forward_char() {
+            break;
+        }
+    }
+    true
+}
+
+fn load_file_into_editor(
+    path: &Path,
+    buffer: &TextBuffer,
+    bold_tag: &TextTag,
+    italic_tag: &TextTag,
+    state: &Rc<RefCell<AppState>>,
+    update_title: &dyn Fn(),
+) {
+    if let Ok(content) = fs::read_to_string(path) {
+        let is_md = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("md"))
+            .unwrap_or(false);
+
+        state.borrow_mut().loading_file = true;
+        if is_md {
+            markdown::load_markdown_into_buffer(buffer, &content, bold_tag, italic_tag);
+        } else {
+            buffer.set_text(&content);
+        }
+        {
+            let mut st = state.borrow_mut();
+            st.loading_file = false;
+            st.current_file = Some(path.to_path_buf());
+            st.modified = false;
+            st.active_bold = false;
+            st.active_italic = false;
+        }
+        update_title();
+    }
+}
