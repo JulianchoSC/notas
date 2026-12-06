@@ -219,6 +219,7 @@ fn build_ui(app: &Application) {
         "string",
     );
     let font_dropdown = DropDown::new(Some(font_model), Some(font_expr));
+    font_dropdown.add_css_class("font-dropdown");
     font_dropdown.set_enable_search(true);
     font_dropdown.set_tooltip_text(Some("Tipo de fuente"));
 
@@ -228,6 +229,7 @@ fn build_ui(app: &Application) {
         let label = Label::new(None);
         label.set_xalign(0.0);
         label.set_ellipsize(pango::EllipsizeMode::End);
+        label.set_width_chars(26);
         if let Some(item) = list_item.downcast_ref::<ListItem>() {
             item.set_child(Some(&label));
         }

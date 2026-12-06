@@ -99,50 +99,50 @@ headerbar.notas-header {{
 .top-toolbar {{
     background-color: transparent;
     color: {fg};
-    padding: 6px 10px;
+    padding: 4px 10px;
 }}
 
 .toolbar-scroll-arrow {{
     background-image: none;
     background-color: {toolbar_bg};
-    color: {fg};
+    color: {fg_muted};
     border: none;
     border-radius: 0px;
     padding: 4px 6px;
-    min-width: 24px;
+    min-width: 22px;
     box-shadow: none;
 }}
 
 .toolbar-scroll-arrow:hover {{
     background-color: {surface_hover};
-    color: {accent};
+    color: {fg};
 }}
 
 .top-toolbar separator {{
     background-color: {border};
     min-width: 1px;
-    margin: 4px 4px;
+    margin: 6px 6px;
+    opacity: 0.5;
 }}
 
 .top-toolbar button,
 .top-toolbar togglebutton,
 .top-toolbar menubutton > button {{
     background-image: none;
-    background-color: {surface};
+    background-color: transparent;
     color: {fg};
-    border: 1px solid {border};
+    border: 1px solid transparent;
     border-radius: 6px;
-    padding: 4px 9px;
+    padding: 3px 8px;
     min-height: 24px;
     box-shadow: none;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    transition: background-color 120ms ease, color 120ms ease;
 }}
 
 .top-toolbar button:hover,
 .top-toolbar togglebutton:hover,
 .top-toolbar menubutton > button:hover {{
     background-color: {surface_hover};
-    border-color: {accent};
 }}
 
 .top-toolbar .split-button > button.split-main {{
@@ -151,9 +151,13 @@ headerbar.notas-header {{
 
 .top-toolbar .split-button > menubutton.split-arrow > button {{
     border-radius: 0px 6px 6px 0px;
-    border-left: none;
-    padding: 4px 5px;
-    min-width: 20px;
+    padding: 3px 4px;
+    min-width: 18px;
+    color: {fg_muted};
+}}
+
+.top-toolbar .split-button > menubutton.split-arrow > button:hover {{
+    color: {fg};
 }}
 
 .top-toolbar togglebutton:checked {{
@@ -179,26 +183,35 @@ headerbar.notas-header {{
 
 .top-toolbar dropdown > button {{
     background-image: none;
-    background-color: {surface};
+    background-color: transparent;
     color: {fg};
-    border: 1px solid {border};
+    border: 1px solid transparent;
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 3px 8px;
     min-height: 24px;
     box-shadow: none;
 }}
 
 .top-toolbar dropdown > button:hover {{
     background-color: {surface_hover};
-    border-color: {accent};
+}}
+
+.font-dropdown popover > contents {{
+    min-width: 280px;
 }}
 
 .top-toolbar spinbutton {{
-    background-color: {surface};
+    background-color: transparent;
     color: {fg};
-    border: 1px solid {border};
+    border: 1px solid transparent;
     border-radius: 6px;
     min-height: 24px;
+}}
+
+.top-toolbar spinbutton:hover,
+.top-toolbar spinbutton:focus-within {{
+    background-color: {surface};
+    border-color: {border};
 }}
 
 .top-toolbar spinbutton text {{
