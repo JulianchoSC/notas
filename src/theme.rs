@@ -12,6 +12,27 @@ struct Palette {
     accent_fg: &'static str,
     selection_bg: &'static str,
     selection_fg: &'static str,
+    search_match_bg: &'static str,
+    search_match_fg: &'static str,
+    search_current_bg: &'static str,
+    search_current_fg: &'static str,
+}
+
+pub struct SearchColors {
+    pub match_bg: &'static str,
+    pub match_fg: &'static str,
+    pub current_bg: &'static str,
+    pub current_fg: &'static str,
+}
+
+pub fn search_colors(theme: Theme) -> SearchColors {
+    let p = palette_for(theme);
+    SearchColors {
+        match_bg: p.search_match_bg,
+        match_fg: p.search_match_fg,
+        current_bg: p.search_current_bg,
+        current_fg: p.search_current_fg,
+    }
 }
 
 fn palette_for(theme: Theme) -> Palette {
@@ -28,6 +49,10 @@ fn palette_for(theme: Theme) -> Palette {
             accent_fg: "#ffffff",
             selection_bg: "#bfdbfe",
             selection_fg: "#1e2028",
+            search_match_bg: "#fef08a",
+            search_match_fg: "#1e2028",
+            search_current_bg: "#f59e0b",
+            search_current_fg: "#1e2028",
         },
         Theme::Oscuro => Palette {
             window_bg: "#18181b",
@@ -41,6 +66,10 @@ fn palette_for(theme: Theme) -> Palette {
             accent_fg: "#ffffff",
             selection_bg: "#4338ca",
             selection_fg: "#ffffff",
+            search_match_bg: "#52461a",
+            search_match_fg: "#fef08a",
+            search_current_bg: "#d97706",
+            search_current_fg: "#ffffff",
         },
         Theme::Dracula => Palette {
             window_bg: "#282a36",
@@ -54,6 +83,10 @@ fn palette_for(theme: Theme) -> Palette {
             accent_fg: "#21222c",
             selection_bg: "#44475a",
             selection_fg: "#f8f8f2",
+            search_match_bg: "#5a5328",
+            search_match_fg: "#f1fa8c",
+            search_current_bg: "#ffb86c",
+            search_current_fg: "#21222c",
         },
         Theme::Catppuccin => Palette {
             window_bg: "#1e1e2e",
@@ -67,6 +100,10 @@ fn palette_for(theme: Theme) -> Palette {
             accent_fg: "#11111b",
             selection_bg: "#45475a",
             selection_fg: "#cdd6f4",
+            search_match_bg: "#544c2e",
+            search_match_fg: "#f9e2af",
+            search_current_bg: "#fab387",
+            search_current_fg: "#11111b",
         },
     }
 }
@@ -297,6 +334,61 @@ textview.notas-editor text selection {{
 .toolbar-hint {{
     color: {fg_muted};
     font-size: 11px;
+}}
+
+.search-bar {{
+    background-color: {toolbar_bg};
+    color: {fg};
+    border-bottom: 1px solid {border};
+    padding: 6px 12px;
+}}
+
+.search-bar searchentry {{
+    background-color: {surface};
+    color: {fg};
+    border: 1px solid {border};
+    border-radius: 6px;
+    min-height: 26px;
+    box-shadow: none;
+}}
+
+.search-bar searchentry:focus-within {{
+    border-color: {accent};
+}}
+
+.search-bar searchentry text {{
+    color: {fg};
+    caret-color: {accent};
+}}
+
+.search-bar button,
+.search-bar togglebutton {{
+    background-image: none;
+    background-color: transparent;
+    color: {fg};
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px 7px;
+    min-height: 24px;
+    box-shadow: none;
+    transition: background-color 120ms ease, color 120ms ease;
+}}
+
+.search-bar button:hover,
+.search-bar togglebutton:hover {{
+    background-color: {surface_hover};
+}}
+
+.search-bar togglebutton:checked {{
+    background-color: {accent};
+    color: {accent_fg};
+    border-color: {accent};
+}}
+
+.search-bar .search-count {{
+    color: {fg_muted};
+    font-size: 12px;
+    min-width: 78px;
 }}
 "#,
         window_bg = p.window_bg,

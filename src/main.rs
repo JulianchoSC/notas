@@ -13,9 +13,9 @@ use gtk4::{
     Adjustment, AlertDialog, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider,
     DropDown, EventControllerKey, EventControllerScroll, EventControllerScrollFlags, FileDialog,
     FileFilter, Label, ListItem, MenuButton, Orientation, PolicyType, Popover, PropagationPhase,
-    PropertyExpression, Revealer, RevealerTransitionType, ScrolledWindow, Separator,
-    SignalListItemFactory, SpinButton, StringList, StringObject, TextBuffer, TextIter, TextTag,
-    TextView, ToggleButton, WrapMode, STYLE_PROVIDER_PRIORITY_USER,
+    PropertyExpression, Revealer, RevealerTransitionType, ScrolledWindow, SearchEntry, Separator,
+    SignalListItemFactory, SpinButton, StringList, StringObject, TextBuffer, TextIter,
+    TextSearchFlags, TextTag, TextView, ToggleButton, WrapMode, STYLE_PROVIDER_PRIORITY_USER,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -32,6 +32,11 @@ struct AppState {
     active_italic: bool,
     loading_file: bool,
     force_close: bool,
+}
+
+struct SearchState {
+    matches: Vec<(i32, i32)>,
+    current_index: Option<usize>,
 }
 
 fn main() -> glib::ExitCode {
@@ -291,10 +296,17 @@ fn build_ui(app: &Application) {
     toolbar.append(&zoom_reset_btn);
     toolbar.append(&zoom_in_btn);
 
-    // Spacer to push Theme selector to the right
+    // Spacer to push Search & Theme selector to the right
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     toolbar.append(&spacer);
+
+    // --- Search toggle button (magnifying glass) ---
+    let search_toggle_btn = ToggleButton::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text("Buscar texto (Ctrl+F)")
+        .build();
+    toolbar.append(&search_toggle_btn);
 
     // --- Theme dropdown ---
     let theme_labels: Vec<&str> = Theme::ALL.iter().map(|t| t.label()).collect();
@@ -418,6 +430,47 @@ fn build_ui(app: &Application) {
     revealer.set_child(Some(&toolbar_outer));
     root_box.append(&revealer);
 
+    // --- Search bar wrapped in a Revealer (Ctrl + F) ---
+    let search_revealer = Revealer::builder()
+        .transition_type(RevealerTransitionType::SlideDown)
+        .transition_duration(200)
+        .reveal_child(false)
+        .build();
+
+    let search_bar = GtkBox::new(Orientation::Horizontal, 6);
+    search_bar.add_css_class("search-bar");
+
+    let search_entry = SearchEntry::builder()
+        .placeholder_text("Buscar en la nota…")
+        .hexpand(true)
+        .build();
+
+    let match_count_label = Label::new(None);
+    match_count_label.add_css_class("search-count");
+    match_count_label.set_xalign(0.5);
+
+    let case_btn = ToggleButton::with_label("Aa");
+    case_btn.set_tooltip_text(Some("Distinguir mayúsculas y minúsculas"));
+
+    let prev_match_btn = Button::from_icon_name("go-up-symbolic");
+    prev_match_btn.set_tooltip_text(Some("Coincidencia anterior (Shift+Enter)"));
+
+    let next_match_btn = Button::from_icon_name("go-down-symbolic");
+    next_match_btn.set_tooltip_text(Some("Siguiente coincidencia (Enter)"));
+
+    let close_search_btn = Button::from_icon_name("window-close-symbolic");
+    close_search_btn.set_tooltip_text(Some("Cerrar búsqueda (Esc)"));
+
+    search_bar.append(&search_entry);
+    search_bar.append(&match_count_label);
+    search_bar.append(&case_btn);
+    search_bar.append(&prev_match_btn);
+    search_bar.append(&next_match_btn);
+    search_bar.append(&close_search_btn);
+
+    search_revealer.set_child(Some(&search_bar));
+    root_box.append(&search_revealer);
+
     // --- Text Editor ---
     let buffer = TextBuffer::new(None);
     let bold_tag = TextTag::builder()
@@ -429,9 +482,23 @@ fn build_ui(app: &Application) {
         .style(pango::Style::Italic)
         .build();
 
+    let initial_search_colors = theme::search_colors(initial_config.theme);
+    let search_match_tag = TextTag::builder()
+        .name("search-match")
+        .background(initial_search_colors.match_bg)
+        .foreground(initial_search_colors.match_fg)
+        .build();
+    let search_current_tag = TextTag::builder()
+        .name("search-current")
+        .background(initial_search_colors.current_bg)
+        .foreground(initial_search_colors.current_fg)
+        .build();
+
     let tag_table = buffer.tag_table();
     tag_table.add(&bold_tag);
     tag_table.add(&italic_tag);
+    tag_table.add(&search_match_tag);
+    tag_table.add(&search_current_tag);
 
     let text_view = TextView::builder()
         .buffer(&buffer)
@@ -787,6 +854,217 @@ fn build_ui(app: &Application) {
         })
     };
 
+    // --- Search helpers ---
+    let search_state = Rc::new(RefCell::new(SearchState {
+        matches: Vec::new(),
+        current_index: None,
+    }));
+
+    let clear_search_tags = {
+        let buffer = buffer.clone();
+        let search_match_tag = search_match_tag.clone();
+        let search_current_tag = search_current_tag.clone();
+        Rc::new(move || {
+            let start = buffer.start_iter();
+            let end = buffer.end_iter();
+            buffer.remove_tag(&search_match_tag, &start, &end);
+            buffer.remove_tag(&search_current_tag, &start, &end);
+        })
+    };
+
+    let focus_match = {
+        let buffer = buffer.clone();
+        let text_view = text_view.clone();
+        let search_current_tag = search_current_tag.clone();
+        let match_count_label = match_count_label.clone();
+        let search_state = search_state.clone();
+
+        Rc::new(move |index: usize, scroll: bool| {
+            let (total, range) = {
+                let mut ss = search_state.borrow_mut();
+                if ss.matches.is_empty() {
+                    ss.current_index = None;
+                    return;
+                }
+                let idx = index % ss.matches.len();
+                ss.current_index = Some(idx);
+                (ss.matches.len(), ss.matches[idx])
+            };
+
+            let buf_start = buffer.start_iter();
+            let buf_end = buffer.end_iter();
+            buffer.remove_tag(&search_current_tag, &buf_start, &buf_end);
+
+            let mut m_start = buffer.iter_at_offset(range.0);
+            let m_end = buffer.iter_at_offset(range.1);
+            buffer.apply_tag(&search_current_tag, &m_start, &m_end);
+
+            if scroll {
+                text_view.scroll_to_iter(&mut m_start, 0.15, false, 0.0, 0.5);
+            }
+
+            let shown_idx = search_state.borrow().current_index.unwrap_or(0) + 1;
+            match_count_label.set_text(&format!("{shown_idx} de {total}"));
+        })
+    };
+
+    let perform_search = {
+        let buffer = buffer.clone();
+        let search_entry = search_entry.clone();
+        let case_btn = case_btn.clone();
+        let search_match_tag = search_match_tag.clone();
+        let match_count_label = match_count_label.clone();
+        let search_state = search_state.clone();
+        let clear_search_tags = clear_search_tags.clone();
+        let focus_match = focus_match.clone();
+
+        Rc::new(move |jump_to_nearest: bool| {
+            clear_search_tags();
+            let query = search_entry.text();
+            if query.is_empty() {
+                let mut ss = search_state.borrow_mut();
+                ss.matches.clear();
+                ss.current_index = None;
+                match_count_label.set_text("");
+                return;
+            }
+
+            let flags = if case_btn.is_active() {
+                TextSearchFlags::empty()
+            } else {
+                TextSearchFlags::CASE_INSENSITIVE
+            };
+
+            let mut matches = Vec::new();
+            let mut iter = buffer.start_iter();
+            while let Some((m_start, m_end)) = iter.forward_search(&query, flags, None) {
+                buffer.apply_tag(&search_match_tag, &m_start, &m_end);
+                matches.push((m_start.offset(), m_end.offset()));
+                iter = m_end;
+            }
+
+            if matches.is_empty() {
+                let mut ss = search_state.borrow_mut();
+                ss.matches.clear();
+                ss.current_index = None;
+                match_count_label.set_text("Sin resultados");
+                return;
+            }
+
+            let target_idx = if jump_to_nearest {
+                let cursor_offset = buffer.iter_at_mark(&buffer.get_insert()).offset();
+                matches
+                    .iter()
+                    .position(|(start, _)| *start >= cursor_offset)
+                    .unwrap_or(0)
+            } else {
+                search_state
+                    .borrow()
+                    .current_index
+                    .unwrap_or(0)
+                    .min(matches.len() - 1)
+            };
+
+            {
+                let mut ss = search_state.borrow_mut();
+                ss.matches = matches;
+                ss.current_index = Some(target_idx);
+            }
+
+            focus_match(target_idx, jump_to_nearest);
+        })
+    };
+
+    let go_next_match = {
+        let search_state = search_state.clone();
+        let focus_match = focus_match.clone();
+        Rc::new(move || {
+            let next_idx = {
+                let ss = search_state.borrow();
+                if ss.matches.is_empty() {
+                    return;
+                }
+                match ss.current_index {
+                    Some(i) => (i + 1) % ss.matches.len(),
+                    None => 0,
+                }
+            };
+            focus_match(next_idx, true);
+        })
+    };
+
+    let go_prev_match = {
+        let search_state = search_state.clone();
+        let focus_match = focus_match.clone();
+        Rc::new(move || {
+            let prev_idx = {
+                let ss = search_state.borrow();
+                if ss.matches.is_empty() {
+                    return;
+                }
+                let len = ss.matches.len();
+                match ss.current_index {
+                    Some(i) => (i + len - 1) % len,
+                    None => len - 1,
+                }
+            };
+            focus_match(prev_idx, true);
+        })
+    };
+
+    let open_search = {
+        let search_revealer = search_revealer.clone();
+        let search_toggle_btn = search_toggle_btn.clone();
+        let search_entry = search_entry.clone();
+        let buffer = buffer.clone();
+        let syncing_ui = syncing_ui.clone();
+        let perform_search = perform_search.clone();
+
+        Rc::new(move || {
+            if let Some((start, end)) = buffer.selection_bounds() {
+                let selected = buffer.text(&start, &end, false);
+                if !selected.is_empty() && !selected.contains('\n') && selected.len() <= 120 {
+                    search_entry.set_text(&selected);
+                }
+            }
+            search_revealer.set_reveal_child(true);
+            syncing_ui.set(true);
+            search_toggle_btn.set_active(true);
+            syncing_ui.set(false);
+            search_entry.grab_focus();
+            search_entry.select_region(0, -1);
+            perform_search(true);
+        })
+    };
+
+    let close_search = {
+        let search_revealer = search_revealer.clone();
+        let search_toggle_btn = search_toggle_btn.clone();
+        let text_view = text_view.clone();
+        let syncing_ui = syncing_ui.clone();
+        let clear_search_tags = clear_search_tags.clone();
+
+        Rc::new(move || {
+            search_revealer.set_reveal_child(false);
+            syncing_ui.set(true);
+            search_toggle_btn.set_active(false);
+            syncing_ui.set(false);
+            clear_search_tags();
+            text_view.grab_focus();
+        })
+    };
+
+    // Re-run search when buffer edits happen while search bar is visible
+    {
+        let search_revealer = search_revealer.clone();
+        let perform_search = perform_search.clone();
+        buffer.connect_changed(move |_| {
+            if search_revealer.reveals_child() {
+                perform_search(false);
+            }
+        });
+    }
+
     // --- Connect toolbar controls ---
     {
         let do_open = do_open.clone();
@@ -943,10 +1221,96 @@ fn build_ui(app: &Application) {
     {
         let state = state.clone();
         let apply_style = apply_style.clone();
+        let search_match_tag = search_match_tag.clone();
+        let search_current_tag = search_current_tag.clone();
         theme_dropdown.connect_selected_notify(move |dd| {
             let selected = Theme::from_index(dd.selected());
             state.borrow_mut().config.theme = selected;
+            let sc = theme::search_colors(selected);
+            search_match_tag.set_background(Some(sc.match_bg));
+            search_match_tag.set_foreground(Some(sc.match_fg));
+            search_current_tag.set_background(Some(sc.current_bg));
+            search_current_tag.set_foreground(Some(sc.current_fg));
             apply_style();
+        });
+    }
+
+    // --- Connect search controls ---
+    {
+        let open_search = open_search.clone();
+        let close_search = close_search.clone();
+        let syncing_ui = syncing_ui.clone();
+        search_toggle_btn.connect_toggled(move |btn| {
+            if !syncing_ui.get() {
+                if btn.is_active() {
+                    open_search();
+                } else {
+                    close_search();
+                }
+            }
+        });
+    }
+    {
+        let perform_search = perform_search.clone();
+        search_entry.connect_search_changed(move |_| {
+            perform_search(true);
+        });
+    }
+    {
+        let go_next_match = go_next_match.clone();
+        search_entry.connect_activate(move |_| {
+            go_next_match();
+        });
+    }
+    {
+        let close_search = close_search.clone();
+        search_entry.connect_stop_search(move |_| {
+            close_search();
+        });
+    }
+    {
+        let search_key_ctrl = EventControllerKey::new();
+        search_key_ctrl.set_propagation_phase(PropagationPhase::Capture);
+        let go_prev_match = go_prev_match.clone();
+        let close_search = close_search.clone();
+        search_key_ctrl.connect_key_pressed(move |_, key, _keycode, modifiers| {
+            let shift = modifiers.contains(ModifierType::SHIFT_MASK);
+            match key {
+                Key::Return | Key::KP_Enter if shift => {
+                    go_prev_match();
+                    Propagation::Stop
+                }
+                Key::Escape => {
+                    close_search();
+                    Propagation::Stop
+                }
+                _ => Propagation::Proceed,
+            }
+        });
+        search_entry.add_controller(search_key_ctrl);
+    }
+    {
+        let perform_search = perform_search.clone();
+        case_btn.connect_toggled(move |_| {
+            perform_search(true);
+        });
+    }
+    {
+        let go_prev_match = go_prev_match.clone();
+        prev_match_btn.connect_clicked(move |_| {
+            go_prev_match();
+        });
+    }
+    {
+        let go_next_match = go_next_match.clone();
+        next_match_btn.connect_clicked(move |_| {
+            go_next_match();
+        });
+    }
+    {
+        let close_search = close_search.clone();
+        close_search_btn.connect_clicked(move |_| {
+            close_search();
         });
     }
 
@@ -955,6 +1319,11 @@ fn build_ui(app: &Application) {
     key_controller.set_propagation_phase(PropagationPhase::Capture);
     {
         let revealer = revealer.clone();
+        let search_revealer = search_revealer.clone();
+        let open_search = open_search.clone();
+        let close_search = close_search.clone();
+        let go_next_match = go_next_match.clone();
+        let go_prev_match = go_prev_match.clone();
         let do_save = do_save.clone();
         let do_save_as = do_save_as.clone();
         let do_open = do_open.clone();
@@ -967,12 +1336,33 @@ fn build_ui(app: &Application) {
             let shift = modifiers.contains(ModifierType::SHIFT_MASK);
 
             if !ctrl {
+                if search_revealer.reveals_child() {
+                    match key {
+                        Key::Escape => {
+                            close_search();
+                            return Propagation::Stop;
+                        }
+                        Key::F3 => {
+                            if shift {
+                                go_prev_match();
+                            } else {
+                                go_next_match();
+                            }
+                            return Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                }
                 return Propagation::Proceed;
             }
 
             match key {
                 Key::Tab | Key::ISO_Left_Tab => {
                     revealer.set_reveal_child(!revealer.reveals_child());
+                    Propagation::Stop
+                }
+                Key::f | Key::F => {
+                    open_search();
                     Propagation::Stop
                 }
                 Key::s | Key::S => {
