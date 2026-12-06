@@ -12,9 +12,10 @@ use gtk4::prelude::*;
 use gtk4::{
     Adjustment, AlertDialog, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider,
     DropDown, EventControllerKey, EventControllerScroll, EventControllerScrollFlags, FileDialog,
-    FileFilter, Label, MenuButton, Orientation, PolicyType, Popover, PropagationPhase, Revealer,
-    RevealerTransitionType, ScrolledWindow, Separator, SpinButton, StringList, TextBuffer,
-    TextIter, TextTag, TextView, ToggleButton, WrapMode, STYLE_PROVIDER_PRIORITY_USER,
+    FileFilter, Label, ListItem, MenuButton, Orientation, PolicyType, Popover, PropagationPhase,
+    PropertyExpression, Revealer, RevealerTransitionType, ScrolledWindow, Separator,
+    SignalListItemFactory, SpinButton, StringList, StringObject, TextBuffer, TextIter, TextTag,
+    TextView, ToggleButton, WrapMode, STYLE_PROVIDER_PRIORITY_USER,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -212,9 +213,43 @@ fn build_ui(app: &Application) {
 
     let font_str_refs: Vec<&str> = font_names.iter().map(|s| s.as_str()).collect();
     let font_model = StringList::new(&font_str_refs);
-    let font_dropdown = DropDown::new(Some(font_model), gtk4::Expression::NONE);
+    let font_expr = PropertyExpression::new(
+        StringObject::static_type(),
+        gtk4::Expression::NONE,
+        "string",
+    );
+    let font_dropdown = DropDown::new(Some(font_model), Some(font_expr));
     font_dropdown.set_enable_search(true);
     font_dropdown.set_tooltip_text(Some("Tipo de fuente"));
+
+    // Preview each font in its own typeface inside the dropdown list
+    let font_list_factory = SignalListItemFactory::new();
+    font_list_factory.connect_setup(|_, list_item| {
+        let label = Label::new(None);
+        label.set_xalign(0.0);
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        if let Some(item) = list_item.downcast_ref::<ListItem>() {
+            item.set_child(Some(&label));
+        }
+    });
+    font_list_factory.connect_bind(|_, list_item| {
+        if let Some(item) = list_item.downcast_ref::<ListItem>() {
+            if let (Some(string_obj), Some(label)) = (
+                item.item().and_downcast::<StringObject>(),
+                item.child().and_downcast::<Label>(),
+            ) {
+                let family = string_obj.string();
+                label.set_text(&family);
+                let mut desc = pango::FontDescription::new();
+                desc.set_family(&family);
+                let attrs = pango::AttrList::new();
+                attrs.insert(pango::AttrFontDesc::new(&desc));
+                label.set_attributes(Some(&attrs));
+            }
+        }
+    });
+    font_dropdown.set_list_factory(Some(&font_list_factory));
+
     if let Some(pos) = font_names
         .iter()
         .position(|f| f == &initial_config.font_family)
@@ -352,6 +387,27 @@ fn build_ui(app: &Application) {
         });
     }
     toolbar_outer.add_controller(toolbar_scroll_ctrl);
+
+    // Prevent mouse wheel scrolling over the font-size SpinButton from changing the value
+    // (still allowing horizontal scroll of the toolbar when it overflows)
+    let spin_block_scroll = EventControllerScroll::new(EventControllerScrollFlags::BOTH_AXES);
+    spin_block_scroll.set_propagation_phase(PropagationPhase::Capture);
+    {
+        let hadj = hadj.clone();
+        spin_block_scroll.connect_scroll(move |ctrl, dx, dy| {
+            if ctrl.current_event_state().contains(ModifierType::CONTROL_MASK) {
+                return Propagation::Proceed;
+            }
+            let max_val = (hadj.upper() - hadj.page_size()).max(0.0);
+            if max_val > 0.5 {
+                let delta = if dx.abs() > dy.abs() { dx } else { dy };
+                let target = (hadj.value() + delta * 48.0).clamp(0.0, max_val);
+                hadj.set_value(target);
+            }
+            Propagation::Stop
+        });
+    }
+    size_spin.add_controller(spin_block_scroll);
 
     toolbar_outer.append(&left_arrow_btn);
     toolbar_outer.append(&toolbar_scroll);
